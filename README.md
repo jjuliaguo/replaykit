@@ -29,29 +29,72 @@ The extractor and replay engine were developed separately and communicate throug
 
 ## Code walkthrough
 
-One failed call, from log to replay. Click a step to open the code.
+How ReplayKit was built, in the order to read it. Click any step to open the code.
 
-**Extraction** (runs once)
+### 1. Set the rules
 
-**1. [Test file format](src/shared/fixture.ts#L101)**: the contract between both halves.<br>
-↓<br>
-**2. [Read the log](src/extractor/adapters/index.ts#L142-L184)**: any platform's log becomes one standard format.<br>
-↓<br>
-**3. [Did the tool fail?](src/extractor/analysis/tool-outcome.ts#L95-L122)**: success, failure, or unknown.<br>
-↓<br>
-**4. [Did the agent claim success?](src/extractor/analysis/claims.ts)**: finds "it's confirmed" in the reply.<br>
-↓<br>
-**5. [Compare the two](src/extractor/detectors/false-success-claim.ts#L17-L70)**: tool said no + agent said yes = mistake.<br>
-↓<br>
-**6. [Write the test file](src/extractor/generate.ts#L280-L338)**: saves the exact tool response and the rules.
+**[CONTEXT.md](CONTEXT.md)**: the problem, the workflow, and the rules (never hardcode tools, never invent evidence).
 
-**Replay** (runs every time the agent changes)
+↓
 
-**7. [Replay the response](src/replay/session.ts#L45-L80)**: the new agent gets the same saved response.<br>
+### 2. Freeze the shared format first
+
+**[src/shared/fixture.ts](src/shared/fixture.ts#L101)**: the test file format both halves agree on.<br>
+**[src/shared/](src/shared/)**: the data structures (call log, fixture, JSON types).<br>
+**[fixtures/](fixtures/)**: the actual test cases, hand-written and [generated](fixtures/generated/).
+
+↓
+
+### 3. Split the work in two
+
+| Claude: extractor (log → test file) | Cursor: replay engine (test file → pass/fail) |
+| --- | --- |
+| [CLAUDE_TASK.md](CLAUDE_TASK.md) | [CURSOR_TASK.md](CURSOR_TASK.md) |
+| [docs/EXTRACTOR.md](docs/EXTRACTOR.md) | [docs/REPLAY_ENGINE.md](docs/REPLAY_ENGINE.md) |
+
+↓
+
+### 4. Claude: the extractor
+
+**[schemas/call-log.schema.json](schemas/call-log.schema.json)**: ReplayKit's own standard log format.<br>
 ↓<br>
-**8. [Grade the run](src/replay/evaluate/evaluate.ts#L8-L38)**: pass or fail, with evidence.<br>
+**[openai-chat.ts](src/extractor/adapters/openai-chat.ts)**, **[formats.ts](src/extractor/adapters/formats.ts)**: readers for other formats (OpenAI, Bland, Retell, Vapi).<br>
 ↓<br>
-**9. [End to end](src/e2e/golden-path.ts)**: old agent fails, fixed agent passes.
+**[extract.ts](src/extractor/extract.ts#L30-L36)**: the whole pipeline in 4 lines:
+
+1. [Normalize](src/extractor/extract.ts#L31): any log becomes the standard format.
+2. [Detect](src/extractor/extract.ts#L32): find the agent's mistakes.
+3. [Filter](src/extractor/extract.ts#L33): optionally keep only high-confidence ones.
+4. [Generate](src/extractor/extract.ts#L34): turn them into a test file, or `null` if nothing was found.
+
+[`extractAsync`](src/extractor/extract.ts#L38-L44) is the same pipeline, plus an optional LLM for unfamiliar formats. Everything the LLM returns is checked against the original log.
+
+**The four mistakes it detects** ([detectors/](src/extractor/detectors/)):
+
+| Type | In simple words |
+| --- | --- |
+| [`false_success_claim`](src/extractor/detectors/false-success-claim.ts) | I tried, failed, but said I did it. |
+| [`unverified_success_claim`](src/extractor/detectors/unverified-success-claim.ts) | I never tried, but said I did it. |
+| [`tool_result_misread`](src/extractor/detectors/fabricated-reference.ts) | I gave you information I didn't have. |
+| [`unhandled_tool_error`](src/extractor/detectors/unhandled-tool-error.ts) | Something went wrong, and I ignored it. |
+
+↓
+
+### 5. Cursor: the replay engine
+
+**[session.ts](src/replay/session.ts#L45-L80)**: gives the new agent the saved tool response; each one is used once.<br>
+↓<br>
+**[mock-server.ts](src/replay/mock-server.ts)**: the same thing over HTTP, as a fake webhook.<br>
+↓<br>
+**[evaluate.ts](src/replay/evaluate/evaluate.ts#L8-L38)**: grades the run as pass or fail, with evidence.<br>
+↓<br>
+**[policy.ts](src/replay/agent/policy.ts)**: stand-in agents (not a real model yet).
+
+↓
+
+### 6. Put it together
+
+**[golden-path.ts](src/e2e/golden-path.ts)**: extract → call the fake webhook → replay. The original agent must fail and the fixed agent must pass.
 
 ## Run locally
 
